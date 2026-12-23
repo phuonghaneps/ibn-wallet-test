@@ -1,0 +1,6 @@
+IBN NETWORK — V16.1 TEST — 23/12/2026
+GIAO DIEN GITHUB PAGES: Cac tep nay la phan web cong khai, khong phai API hoac node.
+V16.1: hien thi nhan ban moi, bo chon mang v0.2/v0.3, kiem tra API va tinh trang Proof Relay, giu nguyen vi cu.
+Giao thuc vi v0.2: V14; chinh sach kinh te cu: V13. Hai testnet doc lap, khong gop so du.
+Upload noi dung thu muc nay vao root repo hien tai, khong doi domain.
+TEST ONLY. Proof mining chi bat sau nang cap blockchain v0.3.2 theo quy trinh; chua mainnet.
