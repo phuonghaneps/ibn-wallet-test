@@ -1,0 +1,43 @@
+'use strict';
+const CHAIN='ibn-consensus-test-1', MAX=524288, CHUNK=16384, API='https://api-ibn.atncrypto.com/v03/public/block/';
+const req=(x,m)=>{if(!x)throw Error(m)};
+const hash=async a=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',a)),x=>x.toString(16).padStart(2,'0')).join('').toUpperCase();
+const hex=x=>typeof x==='string'&&/^[0-9A-F]{64}$/.test(x);
+const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+const bounded=x=>Number.isSafeInteger(x)&&x>0&&x<=MAX;
+const decode=a=>Uint8Array.from(atob(a),x=>x.charCodeAt(0));
+async function inspectBytes(raw,expected,lookup){
+ req(bounded(raw.byteLength),'Kích thước không hợp lệ');
+ const digest=await hash(raw); const d=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));
+ req(d.format==='ibn-confirmed-block-json-v1'&&d.chain_id===CHAIN&&Number.isSafeInteger(d.height)&&d.height>0&&hex(d.block_hash)&&hex(d.app_hash),'Sai định dạng/block/chain');
+ req(d.block_id.hash.toUpperCase()===d.block_hash&&d.block.header.chain_id===CHAIN&&String(d.block.header.height)===String(d.height)&&d.block.header.app_hash.toUpperCase()===d.app_hash&&String(d.commit.height)===String(d.height)&&d.commit.block_id.hash.toUpperCase()===d.block_hash,'Sai liên kết block/commit');
+ const txs=d.block.data.txs||[]; req(Array.isArray(txs)&&Array.isArray(d.tx_hashes),'TX không hợp lệ');
+ const hashes=await Promise.all(txs.map(t=>hash(decode(t))));req(same(hashes,d.tx_hashes),'Sai SHA256 giao dịch');
+ const m={height:d.height,block:d.block_hash,bytes:raw.byteLength,digest,txs:hashes};
+ if(expected)req(same(m,expected),'Dữ liệu không khớp biên nhận dự kiến');
+ const p=await lookup(m.height);
+ req(p.chain_id===CHAIN&&String(p.height)===String(m.height)&&p.hash===m.block&&p.tx_count===m.txs.length&&same(p.tx_hashes,m.txs),'Explorer không xác nhận block/TX');
+ return m;
+}
+async function lookup(h){const c=new AbortController();const t=setTimeout(()=>c.abort(),12000);try{const r=await fetch(API+h,{credentials:'omit',cache:'no-store',signal:c.signal});req(r.ok,'Explorer HTTP '+r.status);return await r.json()}finally{clearTimeout(t)}}
+function validMeta(m){req(m&&Number.isSafeInteger(m.height)&&m.height>0&&hex(m.block)&&bounded(m.bytes)&&hex(m.digest)&&Array.isArray(m.txs)&&m.txs.length<=4096&&m.txs.every(hex),'Thông tin block không hợp lệ')}
+function signal(text,type){req(text.length>0&&text.length<65536,'Mã kết nối quá dài hoặc trống');const v=JSON.parse(text);req(v.v===1&&v.role===type&&/^[0-9a-f]{32}$/.test(v.job)&&v.sdp&&v.sdp.type===type&&typeof v.sdp.sdp==='string'&&v.sdp.sdp.length<60000,'Mã kết nối sai');if(type==='offer')validMeta(v.meta);return v}
+if(typeof module!=='undefined')module.exports={inspectBytes,validMeta,signal,hash};
+if(typeof document!=='undefined'){
+const $=id=>document.getElementById(id); const log=s=>{$('status').textContent+=s+'\n';}; const status=s=>{$('status').textContent=s+'\n'};
+let pc=null,channel=null,job=null,meta=null,payload=null,started=null,timeout=null,role=null,received=0,buffer=null,finished=false,busy=false;
+function reset(){clearTimeout(timeout);if(channel)channel.close();if(pc)pc.close();pc=channel=job=meta=payload=started=buffer=null;role=null;received=0;finished=false;$('send').disabled=true;$('output').value='';$('input').value='';status('Sẵn sàng. Không có giao dịch hay IBN thưởng.');}
+function fail(e){clearTimeout(timeout); finished=true;$('send').disabled=true;log('DỪNG: '+String(e.message||e));if(channel)channel.close();if(pc)pc.close();}
+function guarded(fn){return async()=>{if(busy)return;busy=true;try{await fn()}catch(e){fail(e)}finally{busy=false}}}
+function peer(){req(window.isSecureContext&&window.RTCPeerConnection&&crypto.subtle,'Cần HTTPS và trình duyệt hỗ trợ WebRTC');const p=new RTCPeerConnection({iceServers:[]});p.onconnectionstatechange=()=>{if(p!==pc)return;log('Kết nối: '+p.connectionState);if(p.connectionState==='failed')fail(Error('ICE/DTLS không kết nối; kiểm tra cùng Wi-Fi, mạng khách, VPN.'))};return p}
+async function gather(p){if(p.iceGatheringState==='complete')return;await new Promise((ok,no)=>{const done=()=>{if(p.iceGatheringState==='complete'){clearTimeout(timer);p.removeEventListener('icegatheringstatechange',done);ok()}};const timer=setTimeout(()=>{p.removeEventListener('icegatheringstatechange',done);no(Error('ICE gathering timeout'))},12000);p.addEventListener('icegatheringstatechange',done);done()})}
+function attach(ch){channel=ch;ch.binaryType='arraybuffer';ch.onopen=()=>{log('DataChannel OPEN');if(role==='sender')$('send').disabled=false};ch.onclose=()=>log('DataChannel CLOSED');ch.onerror=()=>fail(Error('Lỗi DataChannel'));ch.onmessage=async e=>{try{if(finished)return;if(role==='sender'){
+ req(started!==null&&typeof e.data==='string','Receipt không hợp lệ');const a=JSON.parse(e.data);req(a.job===job&&a.ok===true&&a.bytes===meta.bytes&&a.digest===meta.digest,'Bên nhận từ chối hoặc receipt sai');clearTimeout(timeout);finished=true;const sec=(performance.now()-started)/1000;log('PASS — bên nhận xác nhận '+a.bytes+' byte / SHA256 '+a.digest);log('Thời gian truyền + ACK (gồm truy vấn): '+sec.toFixed(3)+' s; không phải tốc độ đào.');return;
+ }req(e.data instanceof ArrayBuffer&&e.data.byteLength>0&&e.data.byteLength<=CHUNK&&received+e.data.byteLength<=meta.bytes,'Chunk sai hoặc vượt giới hạn');buffer.set(new Uint8Array(e.data),received);received+=e.data.byteLength;log('Đã nhận '+received+'/'+meta.bytes+' byte');if(received===meta.bytes){finished=true;try{const m=await inspectBytes(buffer,meta,lookup);req(ch.readyState==='open','Kênh đã đóng');ch.send(JSON.stringify({job,ok:true,bytes:m.bytes,digest:m.digest}));log('PASS — SHA256 payload, byte TX và block Explorer khớp.');log('Block #'+m.height+' | '+m.txs.length+' TX | '+m.digest)}catch(err){if(ch.readyState==='open')ch.send(JSON.stringify({job,ok:false,bytes:0}));throw err}}}catch(err){fail(err)}}}
+$('offer').onclick=guarded(async()=>{req(!pc,'Bấm Làm lại trước');const f=$('file').files[0];req(f&&bounded(f.size),'Chọn IBN-Relay-Payload.json');payload=new Uint8Array(await f.arrayBuffer());meta=await inspectBytes(payload,null,lookup);job=Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('');role='sender';pc=peer();attach(pc.createDataChannel('ibn-lab-v1',{ordered:true}));await pc.setLocalDescription(await pc.createOffer());await gather(pc);$('output').value=JSON.stringify({v:1,role:'offer',job,meta,sdp:pc.localDescription.toJSON()});log('Block #'+meta.height+' / '+meta.bytes+' byte. Sao chép Mã tạo để chuyển riêng sang điện thoại.');});
+$('answer').onclick=guarded(async()=>{req(!pc,'Bấm Làm lại trước');const o=signal($('input').value.trim(),'offer');job=o.job;meta=o.meta;const p=await lookup(meta.height);req(p.chain_id===CHAIN&&String(p.height)===String(meta.height)&&p.hash===meta.block&&same(p.tx_hashes,meta.txs),'Explorer không khớp offer');buffer=new Uint8Array(meta.bytes);role='receiver';pc=peer();pc.ondatachannel=e=>{if(channel||e.channel.label!=='ibn-lab-v1'){e.channel.close();return}attach(e.channel)};await pc.setRemoteDescription(o.sdp);await pc.setLocalDescription(await pc.createAnswer());await gather(pc);$('output').value=JSON.stringify({v:1,role:'answer',job,sdp:pc.localDescription.toJSON()});log('Sao chép Mã tạo, gửi lại PC. Giữ nguyên trang này.');});
+$('connect').onclick=guarded(async()=>{req(pc&&role==='sender'&&pc.signalingState==='have-local-offer','PC chưa tạo Offer');const a=signal($('input').value.trim(),'answer');req(a.job===job,'Mã trả lời không cùng phiên');await pc.setRemoteDescription(a.sdp);log('Chờ DataChannel OPEN rồi bấm Truyền block.');});
+$('send').onclick=guarded(async()=>{req(role==='sender'&&channel&&channel.readyState==='open'&&started===null,'Kênh chưa mở hoặc đã gửi');$('send').disabled=true;started=performance.now();const end=started+20000;timeout=setTimeout(()=>fail(Error('Hết thời gian chờ biên nhận')),25000);for(let i=0;i<payload.length;i+=CHUNK){while(channel.bufferedAmount>65536){req(performance.now()<end&&channel.readyState==='open','Send buffer timeout');await new Promise(ok=>setTimeout(ok,10))}req(channel.readyState==='open','Kênh đã đóng');channel.send(payload.subarray(i,i+CHUNK))}log('Đã gửi '+payload.length+' byte; đang chờ xác minh từ điện thoại.');});
+$('copy').onclick=guarded(async()=>{req($('output').value,'Chưa có mã');try{await navigator.clipboard.writeText($('output').value);log('Đã sao chép mã.')}catch(e){$('output').select();log('Hãy chọn và sao chép mã thủ công.')}});
+$('reset').onclick=()=>{if(!busy)reset()};window.addEventListener('pagehide',()=>{if(pc)pc.close()});reset();
+}
