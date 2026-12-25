@@ -1,0 +1,335 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "IBN Hybrid public read API",
+    "version": "1.0.0",
+    "description": "TESTNET only. Server-side GET; no authentication, no credentials, no transfer, no bridge. Rate: 12 requests/minute/IP and 60/minute total. No CORS grant to external browser origins."
+  },
+  "servers": [
+    {
+      "url": "https://api-ibn.atncrypto.com/v03/public"
+    }
+  ],
+  "paths": {
+    "/network": {
+      "get": {
+        "summary": "Read network and monetary policy snapshot",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Reported by IBN TEST gateway; not an independently verified consensus proof",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Network"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request or credentials supplied"
+          },
+          "404": {
+            "description": "Not found or not yet available; not proof of failure"
+          },
+          "429": {
+            "description": "Read rate limit, retry later"
+          },
+          "503": {
+            "description": "Chain data not available; do not infer a result"
+          }
+        }
+      }
+    },
+    "/block/{height}": {
+      "get": {
+        "summary": "Read committed block metadata",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Reported by IBN TEST gateway; not an independently verified consensus proof",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Block"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request or credentials supplied"
+          },
+          "404": {
+            "description": "Not found or not yet available; not proof of failure"
+          },
+          "429": {
+            "description": "Read rate limit, retry later"
+          },
+          "503": {
+            "description": "Chain data not available; do not infer a result"
+          }
+        },
+        "parameters": [
+          {
+            "name": "height",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,17}$"
+            }
+          }
+        ]
+      }
+    },
+    "/tx/{hash}": {
+      "get": {
+        "summary": "Read a committed transaction result",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Reported by IBN TEST gateway; not an independently verified consensus proof",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Transaction"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed request or credentials supplied"
+          },
+          "404": {
+            "description": "Not found or not yet available; not proof of failure"
+          },
+          "429": {
+            "description": "Read rate limit, retry later"
+          },
+          "503": {
+            "description": "Chain data not available; do not infer a result"
+          }
+        },
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-fA-F0-9]{64}$"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Network": {
+        "type": "object",
+        "properties": {
+          "chain_id": {
+            "type": "string",
+            "const": "ibn-consensus-test-1"
+          },
+          "api_version": {
+            "type": "string",
+            "const": "1"
+          },
+          "network": {
+            "type": "string",
+            "const": "testnet"
+          },
+          "data_source": {
+            "type": "string",
+            "const": "gateway_reported"
+          },
+          "read_only": {
+            "type": "boolean",
+            "const": true
+          },
+          "asset": {
+            "type": "object",
+            "properties": {
+              "symbol": {
+                "const": "IBN"
+              },
+              "denom": {
+                "const": "uibn"
+              },
+              "decimals": {
+                "const": 6
+              },
+              "native": {
+                "const": true
+              }
+            },
+            "required": [
+              "symbol",
+              "denom",
+              "decimals",
+              "native"
+            ]
+          },
+          "height": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "block_time": {
+            "type": "string"
+          },
+          "policy_height": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "supply_uibn": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "supply_cap_uibn": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "reserve_remaining_uibn": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "auto_pob_ready": {
+            "type": "boolean"
+          },
+          "bridge_enabled": {
+            "const": false
+          }
+        },
+        "required": [
+          "chain_id",
+          "api_version",
+          "network",
+          "data_source",
+          "read_only",
+          "asset",
+          "height",
+          "block_time",
+          "policy_height",
+          "supply_uibn",
+          "supply_cap_uibn",
+          "reserve_remaining_uibn",
+          "auto_pob_ready",
+          "bridge_enabled"
+        ]
+      },
+      "Block": {
+        "type": "object",
+        "properties": {
+          "chain_id": {
+            "type": "string",
+            "const": "ibn-consensus-test-1"
+          },
+          "api_version": {
+            "type": "string",
+            "const": "1"
+          },
+          "network": {
+            "type": "string",
+            "const": "testnet"
+          },
+          "data_source": {
+            "type": "string",
+            "const": "gateway_reported"
+          },
+          "read_only": {
+            "type": "boolean",
+            "const": true
+          },
+          "height": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "hash": {
+            "type": "string",
+            "pattern": "^[A-F0-9]{64}$"
+          },
+          "time": {
+            "type": "string"
+          },
+          "tx_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "chain_id",
+          "api_version",
+          "network",
+          "data_source",
+          "read_only",
+          "height",
+          "hash",
+          "time",
+          "tx_count"
+        ]
+      },
+      "Transaction": {
+        "type": "object",
+        "properties": {
+          "chain_id": {
+            "type": "string",
+            "const": "ibn-consensus-test-1"
+          },
+          "api_version": {
+            "type": "string",
+            "const": "1"
+          },
+          "network": {
+            "type": "string",
+            "const": "testnet"
+          },
+          "data_source": {
+            "type": "string",
+            "const": "gateway_reported"
+          },
+          "read_only": {
+            "type": "boolean",
+            "const": true
+          },
+          "hash": {
+            "type": "string",
+            "pattern": "^[A-F0-9]{64}$"
+          },
+          "height": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "time": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "confirmed",
+              "failed"
+            ]
+          }
+        },
+        "required": [
+          "chain_id",
+          "api_version",
+          "network",
+          "data_source",
+          "read_only",
+          "hash",
+          "height",
+          "time",
+          "code",
+          "status"
+        ]
+      }
+    }
+  }
+}

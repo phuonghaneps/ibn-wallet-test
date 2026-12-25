@@ -1,0 +1,31 @@
+{
+  "format": "ibn-network-discovery",
+  "format_version": "1.0",
+  "name": "IBN Hybrid",
+  "network": "testnet",
+  "chain_id": "ibn-consensus-test-1",
+  "genesis_sha256": "f36789d11b1662005e767cd76b2d3f112dcbd1c9fa1eecf00096966bd50689a2",
+  "native_asset": {"symbol": "IBN", "denom": "uibn", "decimals": 6, "test_only": true, "supply_cap_uibn": "21000000000000"},
+  "wallet_url": "https://ibn.atncrypto.com/",
+  "documentation_url": "https://ibn.atncrypto.com/developers/",
+  "api": {
+    "version": "1",
+    "base_url": "https://api-ibn.atncrypto.com/v03/public/",
+    "openapi_url": "https://ibn.atncrypto.com/developers/openapi.json",
+    "health": "https://api-ibn.atncrypto.com/v03/health",
+    "methods": ["GET"],
+    "authentication": "none",
+    "access": "server-to-server",
+    "data_source": "gateway_reported",
+    "activation_check": "GET network must return HTTP 200 with api_version=1, chain_id=ibn-consensus-test-1, read_only=true"
+  },
+  "consensus": {
+    "model": "CometBFT BFT with on-chain bandwidth proof reward rules",
+    "validator_signature": "ML-DSA-65",
+    "native_pq_activated_height": "35399",
+    "wallet_signature": "secp256k1 + ML-DSA-65",
+    "decentralization": "testnet; independent validator and witness operators not yet established"
+  },
+  "interchain": {"outbound_bridge": false, "wrapped_asset": false, "external_chain_connection": "not_deployed", "automatic_discovery_only": true},
+  "limitations": ["No trustless light-client proof in this public API", "Never treat TEST IBN as mainnet assets", "No public peer registration or automated bridge authorization"]
+}
