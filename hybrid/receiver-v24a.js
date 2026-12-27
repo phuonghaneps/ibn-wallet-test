@@ -223,7 +223,7 @@ async function connect(){
   const code=$('pair').value.trim();$('pair').value='';
   const m=/^ibn24:([a-f0-9]{64}):([a-f0-9]{64})$/.exec(code);need(m,'Mã ghép cặp không đúng');
   const cur=await current();need(cur,'Cần bootstrap HTTPS');const h=await readHealth(m[2]);
-  const active=()=>gen===generation&&navigator.onLine!==false&&document.visibilityState==='visible';
+  const active=()=>gen===generation&&navigator.onLine!==false;
   const s=await U.register(A,m[1],h,cur.c.key,cur.c.public_key.toLowerCase(),'receiver',{height:cur.m.height,block:cur.m.block},active);need(active(),'Phiên đã dừng');sess=s;showHead(cur);log('Đã xác thực receiver. Đang tìm block thực sự cần.');void pump(false);
  }catch(e){if(gen===generation){stop();log('Không kết nối: '+String(e.message||'unavailable').slice(0,150))}}
 }
@@ -273,7 +273,14 @@ async function pump(allow=false){
  finally{if(s===sess){busy=false;if(s.active()&&wait>0){clearTimeout(timer);timer=setTimeout(()=>void pump(allow&&wait===2000&&Date.now()<originUntil),wait)}}}
 }
 $('init').onclick=()=>void init();$('connect').onclick=()=>void connect();$('stop').onclick=()=>{stop();log('Đã ngắt receiver; cursor giữ nguyên.')};$('auto-origin').onchange=()=>{if(!$('auto-origin').checked)originUntil=0;};$('origin').onclick=()=>{clearTimeout(timer);if(sess&&!busy){originUntil=Date.now()+15000;void pump(true)}};
-window.addEventListener('pagehide',stop);window.addEventListener('offline',stop);document.addEventListener('visibilitychange',()=>{if(document.visibilityState!=='visible'){stop();log('Receiver tạm ngắt; cần kết nối lại khi mở trang.')}})
+window.addEventListener('pagehide',stop);window.addEventListener('offline',stop);
+// Switching tabs alone is not a request to disconnect or revoke consent.
+// Browsers can throttle/suspend hidden tabs. Resume only the existing active in-memory session, never create a new one.
+document.addEventListener('visibilitychange',()=>{
+ if(document.visibilityState==='visible'&&sess&&sess.active()&&!busy){
+  clearTimeout(timer);timer=null;void pump(false)
+ }
+})
 const boot=globalThis.IBNV24Startup||(globalThis.IBNV24Startup={started:false,completed:false,failed:false});boot.started=true;$('head').textContent='Đang mở bộ nhớ và xác minh cursor...';log('Đang kiểm tra bộ nhớ trình duyệt.');
 void (async()=>{try{need(location.protocol==='https:'&&isSecureContext&&globalThis.crypto?.subtle&&globalThis.indexedDB,'Cần HTTPS, WebCrypto và IndexedDB');const c=await current();need(!boot.failed,'Startup hết thời gian');bootReady=true;showHead(c);log(c?'Cursor đã kiểm chứng. Nhập mã ghép cặp riêng.':'Chọn bootstrap V23 xuất từ PC để khởi tạo một lần.')}catch(e){if(!boot.failed){bootReady=false;$('head').textContent='Cursor chưa xác minh; không thay đổi dữ liệu.';$('init').disabled=$('connect').disabled=$('origin').disabled=true;log('Receiver không khả dụng: '+String(e.message||'unsupported').slice(0,150))}}finally{boot.completed=true}})();
 })();
