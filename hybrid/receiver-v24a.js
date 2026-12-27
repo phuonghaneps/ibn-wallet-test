@@ -224,8 +224,19 @@ async function connect(){
   const m=/^ibn24:([a-f0-9]{64}):([a-f0-9]{64})$/.exec(code);need(m,'Mã ghép cặp không đúng');
   const cur=await current();need(cur,'Cần bootstrap HTTPS');const h=await readHealth(m[2]);
   const active=()=>gen===generation&&navigator.onLine!==false;
-  const s=await U.register(A,m[1],h,cur.c.key,cur.c.public_key.toLowerCase(),'receiver',{height:cur.m.height,block:cur.m.block},active);need(active(),'Phiên đã dừng');sess=s;showHead(cur);log('Đã xác thực receiver. Đang tìm block thực sự cần.');void pump(false);
+  const s=await U.register(A,m[1],h,cur.c.key,cur.c.public_key.toLowerCase(),'receiver',{height:cur.m.height,block:cur.m.block},active);need(active(),'Phiên đã dừng');s.brokerPub=h.broker_pub;sess=s;showHead(cur);log('Đã xác thực receiver. Đang tìm block thực sự cần.');void pump(false);
  }catch(e){if(gen===generation){stop();log('Không kết nối: '+String(e.message||'unavailable').slice(0,150))}}
+}
+async function reconcileStored(s,v){
+ // One bounded registration attempt per committed block. Never replay a receipt.
+ if(s!==sess||!s.active())return false;
+ try{
+  const cur=await current();need(s===sess&&s.active()&&cur&&cur.c.public_key.toLowerCase()===s.publicKey.toLowerCase()&&cur.m.height===v.m.height&&cur.m.block===v.m.block,'stored cursor changed');
+  const h=await readHealth(s.brokerPub);need(s===sess&&s.active()&&h.boot===s.boot,'broker changed');
+  const fresh=await U.register(A,s.token,h,cur.c.key,cur.c.public_key.toLowerCase(),'receiver',{height:cur.m.height,block:cur.m.block},()=>s===sess&&s.active());
+  need(s===sess&&s.active()&&fresh.scope===s.scope&&fresh.boot===s.boot,'receiver registration changed');
+  return true
+ }catch{return false}
 }
 async function receive(s,w,cur){
  const a=await U.assignment(s,w,'receiver');need(a.meta.height===cur.m.height+1,'assignment not next gap');
@@ -244,12 +255,12 @@ async function receive(s,w,cur){
      queue=queue.then(async()=>{need(U.live(s,a),'lease expired');if(!header){need(typeof e.data==='string','signed header required');const b=await U.verify(source,JSON.parse(e.data),U.ec);need(U.exact(b,'domain chain kind source receiver job nonce need meta')&&b.kind==='source-header'&&['domain','chain','source','receiver','job','nonce','need','meta'].every(k=>U.same(b[k],a[k])),'source header scope');header=true;return}
       need(e.data instanceof ArrayBuffer&&at+e.data.byteLength<=buf.length,'invalid frame');buf.set(new Uint8Array(e.data),at);at+=e.data.byteLength;if(at!==buf.length)return;finished=true;
       const v=await verifyBlock(buf,a.meta,cur.anchor,cur.x);need(U.live(s,a),'lease ended before persistence');await commit(buf,v,cur,s.active);showHead({...v,c:cur.c});
-      try{const r=await U.receipt(s,a,'receiver_verified',await U.route(conn));need(r.status==='receiver_signed_cursor_advanced'&&r.height===v.m.height&&r.independent_observer===false,'receipt not acknowledged')}catch{stop();log('Block đã lưu an toàn; receipt chưa xác nhận. Kết nối lại để đối soát cursor.');throw Error('receipt unavailable')}ok(v)
+      try{const r=await U.receipt(s,a,'receiver_verified',await U.route(conn));need(r.status==='receiver_signed_cursor_advanced'&&r.height===v.m.height&&r.independent_observer===false,'receipt not acknowledged')}catch{if(await reconcileStored(s,v)){v.reconciled=true}else{if(s===sess){stop();log('Block đã lưu an toàn; receipt chưa xác nhận. Kết nối lại để đối soát cursor.')}throw Error('receipt unavailable')}}ok(v)
      }).catch(no)
     };
    }
   });done.catch(()=>{});
-  await conn.setRemoteDescription(await U.read(s,a,'offer'));await conn.setLocalDescription(await conn.createAnswer());await U.signal(s,a,'answer',await U.gather(conn,s,a));const v=await done;log('Đã nhận và xác minh '+fmt(v.m)+' qua P2P. Receipt được gửi; không thưởng.');
+  await conn.setRemoteDescription(await U.read(s,a,'offer'));await conn.setLocalDescription(await conn.createAnswer());await U.signal(s,a,'answer',await U.gather(conn,s,a));const v=await done;log(v.reconciled?'Đã lưu '+fmt(v.m)+' qua P2P; cursor đã đối soát, receipt chưa xác nhận. Không thưởng.':'Đã nhận và xác minh '+fmt(v.m)+' qua P2P. Receipt được gửi; không thưởng.');
  }finally{clearTimeout(t);if(fail)fail(Error('closed'));U.close(conn);if(pc===conn)pc=null}
 }
 function originConsent(){return $('auto-origin').checked||Date.now()<originUntil}
@@ -257,7 +268,7 @@ async function origin(s,cur){
  need(originConsent(),'Origin consent not active');const x=await U.call(s,'origin',{height:cur.m.height+1,previous:cur.m.block},8000);
  const t=await U.verify(s.broker,x.origin_ticket,'Ed25519'),now=Date.now();
  need(x.status==='origin'&&U.exact(t,'domain kind chain scope job lease_nonce meta issued expires')&&t.domain===U.D&&t.kind==='origin-ticket'&&t.chain===U.CHAIN&&t.scope===s.scope&&U.id(t.job)&&U.id(t.lease_nonce)&&x.job===t.job&&x.lease_nonce===t.lease_nonce&&U.same(t.meta,x.meta)&&Number.isSafeInteger(t.issued)&&Number.isSafeInteger(t.expires)&&t.issued<=now+1000&&t.expires>now&&t.expires-t.issued<=15000,'origin ticket invalid');
- const raw=unpack(x.data),m=U.meta(t.meta);need(m.height===cur.m.height+1,'origin not requested gap');const v=await verifyBlock(raw,m,cur.anchor,cur.x);need(s.active()&&originConsent()&&Date.now()<t.expires,'origin expired or consent revoked');await commit(raw,v,cur,()=>s.active()&&originConsent());showHead({...v,c:cur.c});try{const r=await U.receipt(s,{job:t.job,nonce:t.lease_nonce,meta:m},'origin_verified',null);need(r.status==='receiver_signed_cursor_advanced'&&r.height===v.m.height&&r.independent_observer===false,'origin receipt not acknowledged')}catch{stop();log('Block đã lưu an toàn; receipt origin chưa xác nhận. Kết nối lại để đối soát.');throw Error('receipt unavailable')}log('Đã nhận '+fmt(v.m)+' từ origin theo yêu cầu riêng. Không phải P2P, không thưởng.');
+ const raw=unpack(x.data),m=U.meta(t.meta);need(m.height===cur.m.height+1,'origin not requested gap');const v=await verifyBlock(raw,m,cur.anchor,cur.x);need(s.active()&&originConsent()&&Date.now()<t.expires,'origin expired or consent revoked');await commit(raw,v,cur,()=>s.active()&&originConsent());showHead({...v,c:cur.c});try{const r=await U.receipt(s,{job:t.job,nonce:t.lease_nonce,meta:m},'origin_verified',null);need(r.status==='receiver_signed_cursor_advanced'&&r.height===v.m.height&&r.independent_observer===false,'origin receipt not acknowledged')}catch{if(await reconcileStored(s,v)){v.reconciled=true}else{if(s===sess){stop();log('Block đã lưu an toàn; receipt origin chưa xác nhận. Kết nối lại để đối soát.')}throw Error('receipt unavailable')}}log(v.reconciled?'Đã lưu '+fmt(v.m)+' từ origin; cursor đã đối soát, receipt chưa xác nhận. Không phải P2P, không thưởng.':'Đã nhận '+fmt(v.m)+' từ origin theo yêu cầu riêng. Không phải P2P, không thưởng.');
 }
 async function pump(allow=false){
  const s=sess;if(!s||!s.active()||busy)return;busy=true;$('origin').disabled=true;let wait=3000;
