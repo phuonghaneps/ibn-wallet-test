@@ -207,7 +207,7 @@ async function gather(pc,s,a){
 async function signal(s,a,kind,sdp){return call(s,'signal',{job:a.job,lease_nonce:a.nonce,signal_kind:kind,sdp},Math.min(4000,Math.max(1,a.expires-Date.now())))}
 async function read(s,a,kind){while(live(s,a)){const x=await call(s,'signal-read',{job:a.job,lease_nonce:a.nonce,signal_kind:kind},Math.min(1500,Math.max(1,a.expires-Date.now())));if(x.status==='ready'){need(x.sdp?.type===kind&&typeof x.sdp.sdp==='string'&&x.sdp.sdp.length<=22000,'invalid SDP');return x.sdp}need(x.status==='waiting','signal unavailable');await sleep(300)}throw Error('lease expired')}
 async function route(pc){try{const s=await pc.getStats(),ids=[...new Set([...s.values()].filter(x=>x.type==='transport'&&x.selectedCandidatePairId).map(x=>x.selectedCandidatePairId))];let p;if(ids.length===1)p=s.get(ids[0]);else if(!ids.length){const v=[...s.values()].filter(x=>x.type==='candidate-pair'&&x.nominated&&x.state==='succeeded');if(v.length===1)p=v[0]}if(!p||p.state!=='succeeded')return null;const l=s.get(p.localCandidateId)?.candidateType,r=s.get(p.remoteCandidateId)?.candidateType,types=['host','srflx','prflx','relay'];return types.includes(l)&&types.includes(r)?{local:l,remote:r,state:p.state}:null}catch{return null}}
-async function receipt(s,a,progress,route=null){return call(s,'receipt',{job:a.job,lease_nonce:a.nonce,meta:a.meta,progress,route})}
+async function receipt(s,a,progress,route=null,timeout=4000){return call(s,'receipt',{job:a.job,lease_nonce:a.nonce,meta:a.meta,progress,route},timeout)}
 const close=pc=>{if(pc)try{pc.close()}catch{}};
 return Object.freeze({CHAIN,D,AD,LIMIT,need,id,hash,exact,hex,nonce,bin,canon,same,meta,health,key,pub,sign,ed,ecp,verify,ec,register,call,assignment,live,gather,signal,read,route,receipt,close,sleep});
 })();
@@ -217,7 +217,7 @@ return Object.freeze({CHAIN,D,AD,LIMIT,need,id,hash,exact,hex,nonce,bin,canon,sa
 "use strict";
 const A='https://api-ibn.atncrypto.com/v03',DB='ibn-v23-live-receiver',PIN={chainId:useful24.CHAIN,height:'50507',hash:'C2E9B801ACBB4858A588C74139DF93A066FC3D9C0A3D954AF04E72A1AF79E465'},APP='D33698C39100E769E138F5B62E15F4D23309737A2C510F2E7BC7C820B159BABE';
 const U=useful24,need=U.need,$=id=>document.getElementById(id),log=s=>{$('status').textContent=s},fmt=m=>'Block #'+m.height;
-let generation=0,sess=null,pc=null,busy=false,timer=null,originUntil=0,headStatus=null,bootReady=false,batchBackoffUntil=0;
+let generation=0,sess=null,pc=null,busy=false,timer=null,originUntil=0,headStatus=null,bootReady=false,batchBackoffUntil=0,offlineTimer=null,resumePending=false,lastBootProbe=0;
 async function pq(sig,msg,pub){const der=new Uint8Array(22+pub.length);der.set(U.bin('308207b2300b0609608648016503040312038207a100',22));der.set(pub,22);const k=await crypto.subtle.importKey('spki',der,'ML-DSA-65',false,['verify']);return crypto.subtle.verify('ML-DSA-65',k,sig,msg)}
 function db(){return new Promise((ok,no)=>{
  let q,done=false,t;const fail=m=>{if(done)return;done=true;clearTimeout(t);no(Error(m))};
@@ -263,7 +263,7 @@ async function readHealth(pin){
  const ctrl=new AbortController(),t=setTimeout(()=>ctrl.abort(),5000);
  try{const r=await fetch(A+'/health',{cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal:ctrl.signal});const text=await r.text();need(r.ok&&text.length<=262144,'health unavailable');const z=JSON.parse(text);need(z.chain_id===U.CHAIN,'health chain');const h=U.health(z.useful_sync_shadow);need(h.broker_pub===pin,'pairing broker key mismatch');return h}finally{clearTimeout(t)}
 }
-function stop(){generation++;clearTimeout(timer);timer=null;U.close(pc);pc=null;sess=null;originUntil=0;$('auto-origin').checked=false;busy=false;$('origin').disabled=true;$('connect').disabled=!bootReady||!headStatus}
+function stop(){generation++;clearTimeout(timer);clearTimeout(offlineTimer);timer=offlineTimer=null;resumePending=false;U.close(pc);pc=null;sess=null;originUntil=0;$('pair').value='';$('auto-origin').checked=false;busy=false;$('origin').disabled=true;$('connect').disabled=!bootReady||!headStatus}
 function showHead(c){headStatus=c?.m||null;$('head').textContent=c?fmt(c.m)+' • Cần block #'+(c.m.height+1):'Chưa có cursor HTTPS';$('connect').disabled=!bootReady||!c||!!sess;$('init').disabled=!bootReady||!!c}
 async function init(){
  if(!bootReady||headStatus||$('init').disabled)return;$('init').disabled=true;log('Đang xác minh bootstrap...');
@@ -272,28 +272,47 @@ async function init(){
  catch(e){log('Không khởi tạo: '+String(e.message||'invalid bootstrap').slice(0,150));try{const c=await current();showHead(c)}catch{bootReady=false;$('init').disabled=$('connect').disabled=true;$('head').textContent='Cursor chưa xác minh; tải lại trang.'}}
 }
 async function connect(){
- if(!bootReady||!headStatus||$('connect').disabled)return;$('connect').disabled=true;
- const gen=++generation;
+ if(!bootReady||!headStatus||$('connect').disabled||sess)return;
+ const code=$('pair').value.trim();$('pair').value='';const m=/^ibn24:([a-f0-9]{64}):([a-f0-9]{64})$/.exec(code);
+ if(!m){log('Dán mã ghép cặp riêng từ PC chính vào ô rồi bấm Kết nối. Cursor giữ nguyên.');return}
+ $('connect').disabled=true;const gen=++generation;
  try{
   need(location.protocol==='https:'&&isSecureContext&&typeof RTCPeerConnection==='function','HTTPS/WebRTC required');
-  const code=$('pair').value.trim();$('pair').value='';
-  const m=/^ibn24:([a-f0-9]{64}):([a-f0-9]{64})$/.exec(code);need(m,'Mã ghép cặp không đúng');
   const cur=await current();need(cur,'Cần bootstrap HTTPS');const h=await readHealth(m[2]);
-  const active=()=>gen===generation&&navigator.onLine!==false;
-  const s=await U.register(A,m[1],h,cur.c.key,cur.c.public_key.toLowerCase(),'receiver',{height:cur.m.height,block:cur.m.block},active);need(active(),'Phiên đã dừng');s.brokerPub=h.broker_pub;sess=s;showHead(cur);log('Đã xác thực receiver. Đang tìm block thực sự cần.');void pump(false);
+  const authorized=()=>gen===generation,active=()=>authorized()&&navigator.onLine!==false;
+  const s=await U.register(A,m[1],h,cur.c.key,cur.c.public_key.toLowerCase(),'receiver',{height:cur.m.height,block:cur.m.block},active);need(active(),'Phiên đã dừng');s.brokerPub=h.broker_pub;s.authorized=authorized;sess=s;resumePending=false;lastBootProbe=0;showHead(cur);log('Đã xác thực receiver. Đang tìm block thực sự cần.');void pump(false);
  }catch(e){if(gen===generation){stop();log('Không kết nối: '+String(e.message||'unavailable').slice(0,150))}}
 }
-async function reconcileStored(s,v){
- // One bounded registration attempt per committed block. Never replay a receipt.
- if(s!==sess||!s.active())return false;
- try{
-  const cur=await current();need(s===sess&&s.active()&&cur&&cur.c.public_key.toLowerCase()===s.publicKey.toLowerCase()&&cur.m.height===v.m.height&&cur.m.block===v.m.block,'stored cursor changed');
-  const h=await readHealth(s.brokerPub);need(s===sess&&s.active()&&h.boot===s.boot,'broker changed');
-  const fresh=await U.register(A,s.token,h,cur.c.key,cur.c.public_key.toLowerCase(),'receiver',{height:cur.m.height,block:cur.m.block},()=>s===sess&&s.active());
-  need(s===sess&&s.active()&&fresh.scope===s.scope&&fresh.boot===s.boot,'receiver registration changed');
-  return true
- }catch{return false}
+async function recoverSession(s,expected=null,newBootOnly=false){
+ // At most three bounded attempts while this page's authorized session remains in memory.
+ // Never persist the private pairing token, never replay a receipt, never advance from server claim.
+ if(s!==sess||!s.active()||!s.authorized())return false;
+ const deadline=Date.now()+35000;
+ for(const delay of [0,1000,2500]){
+  if(delay)await U.sleep(delay);if(Date.now()>=deadline||s!==sess||!s.active()||!s.authorized())return false;
+  try{
+   const cur=await current();need(s===sess&&s.active()&&cur&&cur.c.public_key.toLowerCase()===s.publicKey.toLowerCase()&&(!expected||cur.m.height===expected.m.height&&cur.m.block===expected.m.block),'stored cursor changed');
+   const h=await readHealth(s.brokerPub);need(s===sess&&s.active(),'session changed');const oldBoot=s.boot,oldScope=s.scope;
+   if(newBootOnly&&h.boot===oldBoot)return 'same';
+   log('Đang đối soát block đã lưu và khôi phục phiên hiện tại…');
+   const fresh=await U.register(A,s.token,h,cur.c.key,cur.c.public_key.toLowerCase(),'receiver',{height:cur.m.height,block:cur.m.block},()=>s===sess&&s.active());
+   need(s===sess&&s.active()&&fresh.boot===h.boot&&(h.boot!==oldBoot||fresh.scope===oldScope),'receiver registration changed');
+   // A new boot is permitted only after pinned broker and canonical persisted cursor registration.
+   s.scope=fresh.scope;s.boot=fresh.boot;s.broker=fresh.broker;s.key=fresh.key;resumePending=false;showHead(cur);return true;
+  }catch(e){if(s!==sess||!s.active())return false}
+ }
+ return false
 }
+async function reconcileStored(s,v){return (await recoverSession(s,v))===true}
+function pauseNetwork(){
+ const s=sess;if(!s||!s.authorized())return;resumePending=true;clearTimeout(timer);timer=null;U.close(pc);pc=null;$('origin').disabled=true;log('Mất mạng tạm thời; phiên và lựa chọn origin được giữ trong bộ nhớ. Sẽ tự đối soát khi có mạng.');
+ if(offlineTimer===null)offlineTimer=setTimeout(()=>{offlineTimer=null;if(s===sess&&navigator.onLine===false){stop();log('Mất mạng quá 2 phút. Cursor giữ nguyên; khi có mạng, ghép cặp lại bằng mã riêng.')}},120000)
+}
+async function resumeNetwork(){
+ const s=sess;if(!s||!s.active()||!s.authorized())return;clearTimeout(offlineTimer);offlineTimer=null;resumePending=true;if(busy)return;busy=true;
+ try{const ok=await recoverSession(s);if(s!==sess)return;if(ok===true){resumePending=false;batchBackoffUntil=Date.now()+60000;log('Phiên đã tự khôi phục; cursor giữ nguyên và tiếp tục kiểm chứng.')}else if(s.active()){stop();log('Không thể đối soát phiên sau mất kết nối. Cursor giữ nguyên; ghép cặp lại một lần bằng mã riêng, không khởi tạo lại.')}}finally{if(s===sess){busy=false;if(s.active()&&!resumePending)void pump(false)}}
+}
+function receiptRecoveryFailed(s,message){if(s!==sess)return;if(resumePending||!s.active()){resumePending=true;log('Block đã lưu an toàn. Đang chờ kết nối để tự đối soát, không nhận lại block.');return}stop();log(message)}
 async function receive(s,w,cur){
  const a=await U.assignment(s,w,'receiver');need(a.meta.height===cur.m.height+1,'assignment not next gap');
  const source=await U.ecp(w.source_key),conn=new RTCPeerConnection({iceServers:[]});pc=conn;
@@ -311,7 +330,7 @@ async function receive(s,w,cur){
      queue=queue.then(async()=>{need(U.live(s,a),'lease expired');if(!header){need(typeof e.data==='string','signed header required');const b=await U.verify(source,JSON.parse(e.data),U.ec);need(U.exact(b,'domain chain kind source receiver job nonce need meta')&&b.kind==='source-header'&&['domain','chain','source','receiver','job','nonce','need','meta'].every(k=>U.same(b[k],a[k])),'source header scope');header=true;return}
       need(e.data instanceof ArrayBuffer&&at+e.data.byteLength<=buf.length,'invalid frame');buf.set(new Uint8Array(e.data),at);at+=e.data.byteLength;if(at!==buf.length)return;finished=true;
       const v=await verifyBlock(buf,a.meta,cur.anchor,cur.x);need(U.live(s,a),'lease ended before persistence');await commit(buf,v,cur,s.active);showHead({...v,c:cur.c});
-      try{const r=await U.receipt(s,a,'receiver_verified',await U.route(conn));need(r.status==='receiver_signed_cursor_advanced'&&r.height===v.m.height&&r.independent_observer===false,'receipt not acknowledged')}catch{if(await reconcileStored(s,v)){v.reconciled=true}else{if(s===sess){stop();log('Block đã lưu an toàn; receipt chưa xác nhận. Kết nối lại để đối soát cursor.')}throw Error('receipt unavailable')}}ok(v)
+      try{const r=await U.receipt(s,a,'receiver_verified',await U.route(conn));need(r.status==='receiver_signed_cursor_advanced'&&r.height===v.m.height&&r.independent_observer===false,'receipt not acknowledged')}catch{if(await reconcileStored(s,v)){v.reconciled=true}else{receiptRecoveryFailed(s,'Block đã lưu an toàn; không thể đối soát receipt. Ghép cặp lại một lần bằng mã riêng, không khởi tạo lại.');throw Error('receipt unavailable')}}ok(v)
      }).catch(no)
     };
    }
@@ -325,27 +344,29 @@ async function origin(s,cur){
 }
 async function originItem(s,cur,x,batch){
  need(s.active()&&originConsent()&&(!batch||$('auto-origin').checked),'Origin consent not active');const t=await U.verify(s.broker,x.origin_ticket,'Ed25519'),now=Date.now();
- need(x.status==='origin'&&U.exact(t,'domain kind chain scope job lease_nonce meta issued expires')&&t.domain===U.D&&t.kind==='origin-ticket'&&t.chain===U.CHAIN&&t.scope===s.scope&&U.id(t.job)&&U.id(t.lease_nonce)&&x.job===t.job&&x.lease_nonce===t.lease_nonce&&U.same(t.meta,x.meta)&&Number.isSafeInteger(t.issued)&&Number.isSafeInteger(t.expires)&&t.issued<=now+1000&&t.expires>now&&t.expires-t.issued<=15000,'origin ticket invalid');
- const raw=unpack(x.data),m=U.meta(t.meta);need(m.height===cur.m.height+1,'origin not requested gap');const v=await verifyBlock(raw,m,cur.anchor,cur.x);need(s.active()&&originConsent()&&(!batch||$('auto-origin').checked)&&Date.now()<t.expires,'origin expired or consent revoked');await commit(raw,v,cur,()=>s.active()&&originConsent()&&(!batch||$('auto-origin').checked));showHead({...v,c:cur.c});try{const r=await U.receipt(s,{job:t.job,nonce:t.lease_nonce,meta:m},'origin_verified',null);need(r.status==='receiver_signed_cursor_advanced'&&r.height===v.m.height&&r.independent_observer===false,'origin receipt not acknowledged')}catch{if(await reconcileStored(s,v)){v.reconciled=true}else{if(s===sess){stop();log('Block đã lưu an toàn; receipt origin chưa xác nhận. Kết nối lại để đối soát.')}throw Error('receipt unavailable')}}log(v.reconciled?'Đã lưu '+fmt(v.m)+' từ origin; cursor đã đối soát, receipt chưa xác nhận. Không phải P2P, không thưởng.':'Đã nhận '+fmt(v.m)+' từ origin theo yêu cầu riêng. Không phải P2P, không thưởng.');return {...v,c:cur.c,anchor:cur.anchor}
+ const fields=batch?'domain kind chain scope batch index count job lease_nonce meta issued expires':'domain kind chain scope job lease_nonce meta issued expires';need(x.status==='origin'&&U.exact(t,fields)&&t.domain===U.D&&t.kind===(batch?'origin-batch-ticket':'origin-ticket')&&t.chain===U.CHAIN&&t.scope===s.scope&&U.id(t.job)&&U.id(t.lease_nonce)&&x.job===t.job&&x.lease_nonce===t.lease_nonce&&U.same(t.meta,x.meta)&&Number.isSafeInteger(t.issued)&&Number.isSafeInteger(t.expires)&&t.issued<=now+1000&&t.expires>now&&t.expires-t.issued<=(batch?39000:15000),'origin ticket invalid');if(batch)need(U.id(t.batch)&&t.batch===batch.id&&t.index===batch.index&&t.count===batch.count&&t.expires-t.issued===15000+8000*batch.index,'batch ticket scope or expiry');
+ const raw=unpack(x.data),m=U.meta(t.meta);need(m.height===cur.m.height+1,'origin not requested gap');const v=await verifyBlock(raw,m,cur.anchor,cur.x);need(s.active()&&originConsent()&&(!batch||$('auto-origin').checked)&&Date.now()<t.expires,'origin expired or consent revoked');await commit(raw,v,cur,()=>s.active()&&originConsent()&&(!batch||$('auto-origin').checked));showHead({...v,c:cur.c});try{const r=await U.receipt(s,{job:t.job,nonce:t.lease_nonce,meta:m},'origin_verified',null,batch?Math.min(8000,Math.max(1,t.expires-Date.now())):4000);need(r.status==='receiver_signed_cursor_advanced'&&r.height===v.m.height&&r.independent_observer===false,'origin receipt not acknowledged')}catch{if(await reconcileStored(s,v)){v.reconciled=true}else{receiptRecoveryFailed(s,'Block đã lưu an toàn; không thể đối soát receipt origin. Ghép cặp lại một lần bằng mã riêng, không khởi tạo lại.');throw Error('receipt unavailable')}}log(v.reconciled?'Đã lưu '+fmt(v.m)+' từ origin; cursor đã đối soát, receipt chưa xác nhận. Không phải P2P, không thưởng.':'Đã nhận '+fmt(v.m)+' từ origin theo yêu cầu riêng. Không phải P2P, không thưởng.');return {...v,c:cur.c,anchor:cur.anchor}
 }
 async function originBatch(s,cur,count){
- need(s.active()&&$('auto-origin').checked&&Number.isSafeInteger(count)&&count>=2&&count<=4,'batch consent or bounds');const z=await U.call(s,'origin-batch',{height:cur.m.height+1,previous:cur.m.block,max_count:count},10000);need(z.status==='origin_batch'&&U.id(z.batch)&&Array.isArray(z.items)&&z.items.length>=1&&z.items.length<=count,'batch response shape');let h=cur.m.height,seen=new Set();for(const x of z.items){const m=U.meta(x.meta);need(m.height===++h&&U.id(x.job)&&U.id(x.lease_nonce)&&!seen.has(x.job)&&!seen.has(x.lease_nonce),'batch item order/duplicate');seen.add(x.job);seen.add(x.lease_nonce)}for(const x of z.items){need(s.active()&&$('auto-origin').checked,'batch consent revoked');cur=await originItem(s,cur,x,true);if(cur.reconciled)break;}
+ need(s.active()&&$('auto-origin').checked&&Number.isSafeInteger(count)&&count>=2&&count<=4,'batch consent or bounds');const z=await U.call(s,'origin-batch',{height:cur.m.height+1,previous:cur.m.block,max_count:count},10000);need(z.status==='origin_batch'&&U.id(z.batch)&&Array.isArray(z.items)&&z.items.length>=1&&z.items.length<=count,'batch response shape');let h=cur.m.height,seen=new Set();for(const x of z.items){const m=U.meta(x.meta);need(m.height===++h&&U.id(x.job)&&U.id(x.lease_nonce)&&!seen.has(x.job)&&!seen.has(x.lease_nonce),'batch item order/duplicate');seen.add(x.job);seen.add(x.lease_nonce)}for(let i=0;i<z.items.length;i++){need(s.active()&&$('auto-origin').checked,'batch consent revoked');cur=await originItem(s,cur,z.items[i],{id:z.batch,index:i,count:z.items.length});if(cur.reconciled){batchBackoffUntil=Date.now()+60000;break;}}
 }
 async function pump(allow=false){
- const s=sess;if(!s||!s.active()||busy)return;busy=true;$('origin').disabled=true;let wait=3000;
+ const s=sess;if(!s||!s.active()||busy)return;if(resumePending){void resumeNetwork();return}busy=true;$('origin').disabled=true;let wait=3000;
  try{
   const cur=await current();need(cur&&s===sess&&s.active(),'receiver unavailable');showHead(cur);
   const permit=originConsent();const w=await U.call(s,'next',{height:cur.m.height+1,previous:cur.m.block,allow_origin:permit});
   if(w.status==='assigned'){originUntil=0;await receive(s,w,cur);wait=1000}
   else if(w.status==='origin_available'){if(permit&&originConsent()){if($('auto-origin').checked&&Date.now()>=batchBackoffUntil&&Number.isSafeInteger(w.batch_max)&&w.batch_max>=2&&w.batch_max<=4){try{await originBatch(s,cur,w.batch_max)}catch(e){batchBackoffUntil=Date.now()+60000;throw e}}else await origin(s,cur);originUntil=0;wait=1000}else{log('Chưa có nguồn P2P. Có thể yêu cầu origin cho đúng block này.');$('origin').disabled=false;wait=2500}}
   else if(w.status==='caught_up'){log('Đã đồng bộ đến '+fmt(cur.m)+'. Chờ block xác nhận mới.');wait=4000}
-  else if(w.status==='waiting'){log('Đang chờ nguồn P2P cho block #'+(cur.m.height+1));wait=2000}
+  else if(w.status==='waiting'){if(w.reason==='receipt_capacity'&&Number.isSafeInteger(w.retry_after_ms)&&w.retry_after_ms>=1000&&w.retry_after_ms<=15000){log('Đang chờ suất xác nhận block #'+(cur.m.height+1));wait=w.retry_after_ms}else{log('Đang chờ nguồn P2P cho block #'+(cur.m.height+1));wait=2000}}
   else throw Error('unknown next status');
- }catch(e){if(s!==sess)return;log('Chưa hoàn tất: '+String(e.message||'unavailable').slice(0,140)+'; cursor không lùi.');wait=4000}
- finally{if(s===sess){busy=false;if(s.active()&&wait>0){clearTimeout(timer);timer=setTimeout(()=>void pump(allow&&wait===2000&&Date.now()<originUntil),wait)}}}
+ }catch(e){if(s!==sess)return;if(!s.active()||resumePending){resumePending=true;return}
+  log('Chưa hoàn tất: '+String(e.message||'unavailable').slice(0,140)+'; cursor không lùi.');wait=4000;
+  if(Date.now()-lastBootProbe>=30000){lastBootProbe=Date.now();const ok=await recoverSession(s,null,true);if(s===sess&&ok===true){batchBackoffUntil=Date.now()+60000;log('Gateway đã đổi phiên; tự xác thực lại bằng cursor đã kiểm chứng.');wait=1000}}
+ }finally{if(s===sess){busy=false;if(s.active()&&resumePending){void resumeNetwork()}else if(s.active()&&wait>0){clearTimeout(timer);timer=setTimeout(()=>void pump(allow&&wait===2000&&Date.now()<originUntil),wait)}}}
 }
 $('init').onclick=()=>void init();$('connect').onclick=()=>void connect();$('stop').onclick=()=>{stop();log('Đã ngắt receiver; cursor giữ nguyên.')};$('auto-origin').onchange=()=>{if(!$('auto-origin').checked)originUntil=0;};$('origin').onclick=()=>{clearTimeout(timer);if(sess&&!busy){originUntil=Date.now()+15000;void pump(true)}};
-window.addEventListener('pagehide',stop);window.addEventListener('offline',stop);
+window.addEventListener('pagehide',stop);window.addEventListener('offline',pauseNetwork);window.addEventListener('online',()=>{if(sess&&sess.authorized())void resumeNetwork()});
 // Switching tabs alone is not a request to disconnect or revoke consent.
 // Browsers can throttle/suspend hidden tabs. Resume only the existing active in-memory session, never create a new one.
 document.addEventListener('visibilitychange',()=>{
