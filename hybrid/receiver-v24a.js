@@ -176,10 +176,10 @@ async function ed(k){return crypto.subtle.importKey('raw',bin(k,32),'Ed25519',fa
 async function ecp(k){return crypto.subtle.importKey('raw',bin(k,65),{name:'ECDSA',namedCurve:'P-256'},false,['verify'])}
 async function verify(k,e,a){need(exact(e,'body signature')&&e.body&&await crypto.subtle.verify(a,k,bin(e.signature,64),te.encode(canon(e.body))),'envelope signature');return e.body}
 async function api(base,token,path,body,active=()=>true,timeout=4000){
- need(active()&&typeof token==='string'&&token.length>=16&&['register','advert','next','signal','signal-read','receipt','origin'].includes(path),'inactive request');
+ need(active()&&typeof token==='string'&&token.length>=16&&['register','advert','next','signal','signal-read','receipt','origin','origin-batch'].includes(path),'inactive request');
  const ctrl=new AbortController(),t=setTimeout(()=>ctrl.abort(),Math.max(1,timeout));
  try{const r=await fetch(base+'/useful-'+path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body),cache:'no-store',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal:ctrl.signal});
- const raw=await r.text();need(r.ok&&raw.length<=200000&&active(),'control unavailable');const x=JSON.parse(raw);need(x.chain_id===CHAIN,'wrong chain');return x}
+ let raw;if(path==='origin-batch'){need(r.ok&&r.body&&active(),'batch unavailable');const rd=r.body.getReader(),out=[];let size=0;try{while(true){const q=await rd.read();if(q.done)break;size+=q.value.byteLength;need(size<=800000&&active(),'batch response cap');out.push(q.value)}}finally{await rd.cancel().catch(()=>{})}const all=new Uint8Array(size);let pos=0;for(const x of out){all.set(x,pos);pos+=x.length}raw=new TextDecoder('utf-8',{fatal:true}).decode(all)}else raw=await r.text();need(r.ok&&raw.length<=(path==='origin-batch'?800000:200000)&&active(),'control unavailable');const x=JSON.parse(raw);need(x.chain_id===CHAIN,'wrong chain');return x}
  finally{clearTimeout(t)}
 }
 async function register(base,token,h,k,publicKey,role,cursor,active){
@@ -217,7 +217,7 @@ return Object.freeze({CHAIN,D,AD,LIMIT,need,id,hash,exact,hex,nonce,bin,canon,sa
 "use strict";
 const A='https://api-ibn.atncrypto.com/v03',DB='ibn-v23-live-receiver',PIN={chainId:useful24.CHAIN,height:'50507',hash:'C2E9B801ACBB4858A588C74139DF93A066FC3D9C0A3D954AF04E72A1AF79E465'},APP='D33698C39100E769E138F5B62E15F4D23309737A2C510F2E7BC7C820B159BABE';
 const U=useful24,need=U.need,$=id=>document.getElementById(id),log=s=>{$('status').textContent=s},fmt=m=>'Block #'+m.height;
-let generation=0,sess=null,pc=null,busy=false,timer=null,originUntil=0,headStatus=null,bootReady=false;
+let generation=0,sess=null,pc=null,busy=false,timer=null,originUntil=0,headStatus=null,bootReady=false,batchBackoffUntil=0;
 async function pq(sig,msg,pub){const der=new Uint8Array(22+pub.length);der.set(U.bin('308207b2300b0609608648016503040312038207a100',22));der.set(pub,22);const k=await crypto.subtle.importKey('spki',der,'ML-DSA-65',false,['verify']);return crypto.subtle.verify('ML-DSA-65',k,sig,msg)}
 function db(){return new Promise((ok,no)=>{
  let q,done=false,t;const fail=m=>{if(done)return;done=true;clearTimeout(t);no(Error(m))};
@@ -321,10 +321,15 @@ async function receive(s,w,cur){
 }
 function originConsent(){return $('auto-origin').checked||Date.now()<originUntil}
 async function origin(s,cur){
- need(originConsent(),'Origin consent not active');const x=await U.call(s,'origin',{height:cur.m.height+1,previous:cur.m.block},8000);
- const t=await U.verify(s.broker,x.origin_ticket,'Ed25519'),now=Date.now();
+ need(originConsent(),'Origin consent not active');const x=await U.call(s,'origin',{height:cur.m.height+1,previous:cur.m.block},8000);return originItem(s,cur,x,false)
+}
+async function originItem(s,cur,x,batch){
+ need(s.active()&&originConsent()&&(!batch||$('auto-origin').checked),'Origin consent not active');const t=await U.verify(s.broker,x.origin_ticket,'Ed25519'),now=Date.now();
  need(x.status==='origin'&&U.exact(t,'domain kind chain scope job lease_nonce meta issued expires')&&t.domain===U.D&&t.kind==='origin-ticket'&&t.chain===U.CHAIN&&t.scope===s.scope&&U.id(t.job)&&U.id(t.lease_nonce)&&x.job===t.job&&x.lease_nonce===t.lease_nonce&&U.same(t.meta,x.meta)&&Number.isSafeInteger(t.issued)&&Number.isSafeInteger(t.expires)&&t.issued<=now+1000&&t.expires>now&&t.expires-t.issued<=15000,'origin ticket invalid');
- const raw=unpack(x.data),m=U.meta(t.meta);need(m.height===cur.m.height+1,'origin not requested gap');const v=await verifyBlock(raw,m,cur.anchor,cur.x);need(s.active()&&originConsent()&&Date.now()<t.expires,'origin expired or consent revoked');await commit(raw,v,cur,()=>s.active()&&originConsent());showHead({...v,c:cur.c});try{const r=await U.receipt(s,{job:t.job,nonce:t.lease_nonce,meta:m},'origin_verified',null);need(r.status==='receiver_signed_cursor_advanced'&&r.height===v.m.height&&r.independent_observer===false,'origin receipt not acknowledged')}catch{if(await reconcileStored(s,v)){v.reconciled=true}else{if(s===sess){stop();log('Block đã lưu an toàn; receipt origin chưa xác nhận. Kết nối lại để đối soát.')}throw Error('receipt unavailable')}}log(v.reconciled?'Đã lưu '+fmt(v.m)+' từ origin; cursor đã đối soát, receipt chưa xác nhận. Không phải P2P, không thưởng.':'Đã nhận '+fmt(v.m)+' từ origin theo yêu cầu riêng. Không phải P2P, không thưởng.');
+ const raw=unpack(x.data),m=U.meta(t.meta);need(m.height===cur.m.height+1,'origin not requested gap');const v=await verifyBlock(raw,m,cur.anchor,cur.x);need(s.active()&&originConsent()&&(!batch||$('auto-origin').checked)&&Date.now()<t.expires,'origin expired or consent revoked');await commit(raw,v,cur,()=>s.active()&&originConsent()&&(!batch||$('auto-origin').checked));showHead({...v,c:cur.c});try{const r=await U.receipt(s,{job:t.job,nonce:t.lease_nonce,meta:m},'origin_verified',null);need(r.status==='receiver_signed_cursor_advanced'&&r.height===v.m.height&&r.independent_observer===false,'origin receipt not acknowledged')}catch{if(await reconcileStored(s,v)){v.reconciled=true}else{if(s===sess){stop();log('Block đã lưu an toàn; receipt origin chưa xác nhận. Kết nối lại để đối soát.')}throw Error('receipt unavailable')}}log(v.reconciled?'Đã lưu '+fmt(v.m)+' từ origin; cursor đã đối soát, receipt chưa xác nhận. Không phải P2P, không thưởng.':'Đã nhận '+fmt(v.m)+' từ origin theo yêu cầu riêng. Không phải P2P, không thưởng.');return {...v,c:cur.c,anchor:cur.anchor}
+}
+async function originBatch(s,cur,count){
+ need(s.active()&&$('auto-origin').checked&&Number.isSafeInteger(count)&&count>=2&&count<=4,'batch consent or bounds');const z=await U.call(s,'origin-batch',{height:cur.m.height+1,previous:cur.m.block,max_count:count},10000);need(z.status==='origin_batch'&&U.id(z.batch)&&Array.isArray(z.items)&&z.items.length>=1&&z.items.length<=count,'batch response shape');let h=cur.m.height,seen=new Set();for(const x of z.items){const m=U.meta(x.meta);need(m.height===++h&&U.id(x.job)&&U.id(x.lease_nonce)&&!seen.has(x.job)&&!seen.has(x.lease_nonce),'batch item order/duplicate');seen.add(x.job);seen.add(x.lease_nonce)}for(const x of z.items){need(s.active()&&$('auto-origin').checked,'batch consent revoked');cur=await originItem(s,cur,x,true);if(cur.reconciled)break;}
 }
 async function pump(allow=false){
  const s=sess;if(!s||!s.active()||busy)return;busy=true;$('origin').disabled=true;let wait=3000;
@@ -332,7 +337,7 @@ async function pump(allow=false){
   const cur=await current();need(cur&&s===sess&&s.active(),'receiver unavailable');showHead(cur);
   const permit=originConsent();const w=await U.call(s,'next',{height:cur.m.height+1,previous:cur.m.block,allow_origin:permit});
   if(w.status==='assigned'){originUntil=0;await receive(s,w,cur);wait=1000}
-  else if(w.status==='origin_available'){if(permit&&originConsent()){await origin(s,cur);originUntil=0;wait=1000}else{log('Chưa có nguồn P2P. Có thể yêu cầu origin cho đúng block này.');$('origin').disabled=false;wait=2500}}
+  else if(w.status==='origin_available'){if(permit&&originConsent()){if($('auto-origin').checked&&Date.now()>=batchBackoffUntil&&Number.isSafeInteger(w.batch_max)&&w.batch_max>=2&&w.batch_max<=4){try{await originBatch(s,cur,w.batch_max)}catch(e){batchBackoffUntil=Date.now()+60000;throw e}}else await origin(s,cur);originUntil=0;wait=1000}else{log('Chưa có nguồn P2P. Có thể yêu cầu origin cho đúng block này.');$('origin').disabled=false;wait=2500}}
   else if(w.status==='caught_up'){log('Đã đồng bộ đến '+fmt(cur.m)+'. Chờ block xác nhận mới.');wait=4000}
   else if(w.status==='waiting'){log('Đang chờ nguồn P2P cho block #'+(cur.m.height+1));wait=2000}
   else throw Error('unknown next status');
